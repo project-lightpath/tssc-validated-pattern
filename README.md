@@ -153,18 +153,21 @@ tkn pipeline start agentic-cve-analysis -n tssc-app-ci \
 oc get secret tssc-gitlab-root-password -n gitlab -o jsonpath='{.data.password}' | base64 -d; echo
 
 # Automation Orchestrator admin user
-oc get secret automationorchestrator-demo-initial-admin-password \
-  -n automation-orchestrator-operator-system \
+oc -n automation-orchestrator-operator-system \
+  get secret automationorchestrator-demo-initial-admin-password \
   -o jsonpath='{.data.password}' | base64 -d; echo
 
+# Snow demo user
+ oc -n snow get secret tssc-snow-ui-password -o jsonpath='{.data.password}' | base64 -d; echo
+
 # Artifactory admin user (trim off 'admin@*=')
-oc get secret artifactory-admin -n artifactory -o jsonpath='{.data.password}' | base64 -d; echo
+oc -n artifactory get secret artifactory-admin -o jsonpath='{.data.password}' | base64 -d; echo
 
 # RHTPA console (the "demo" Keycloak user)
-oc get secret tssc-rhtpa-ui-password -n keycloak -o jsonpath='{.data.password}' | base64 -d; echo
+oc -n keycloak get secret tssc-rhtpa-ui-password -o jsonpath='{.data.password}' | base64 -d; echo
 
 # Vault root token (paste into the Vault UI's token method)
-oc get secret vault-token -n vault -o jsonpath='{.data.token}' | base64 -d; echo
+oc -n vault get secret vault-token -o jsonpath='{.data.token}' | base64 -d; echo
 ```
 
 3. Access UI components:  
@@ -176,6 +179,9 @@ oc -n gitlab get route
 
 # Automation Orchestrator
 oc -n automation-orchestrator-operator-system get route
+
+# Snow
+oc -n snow get route
 
 # Artifactory
 oc -n artifactory get route

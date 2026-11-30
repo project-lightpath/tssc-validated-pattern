@@ -1,0 +1,274 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: record-lifecycle-event
+  labels:
+    app.kubernetes.io/part-of: maven-build-ci
+  annotations:
+    tekton.dev/pipelines.minVersion: "0.41.0"
+    tekton.dev/tags: "gitlab, snow, incident, issue, lifecycle"
+spec:
+  description: >-
+    Record a lifecycle event on a correlated pair: a GitLab issue and its
+    Snow incident. Given the GitLab issue coordinates (repo + issue
+    number) and an event body, this task posts the body as a comment on
+    the GitLab issue AND on the Snow incident correlated with that issue.
+
+    The correlation is established at creation time (e.g., by
+    open-cve-snow-tickets, which stamps the GitLab issue URL on the Snow
+    incident's description and a per-CVE guid). This task resolves it at
+    update time by reading the issue body for a correlation marker (by
+    default the cve-decision marker's CVE_ID, then looking up the Snow
+    incident by cmdb_ci + guid). An explicit SNOW_INCIDENT_NUMBER
+    overrides the lookup and enables a Snow-only path: with no issue
+    number at all (ISSUE_IID empty), the GitLab leg is skipped and the
+    event is recorded on the explicit incident alone.
+
+    GENERIC: the issue is just an issue, the incident is just an incident.
+    The correlation marker is configurable (MARKER_KEY / MARKER_PREFIX) so
+    non-CVE changes can use the same pattern with their own marker.
+
+    The event body comes from EVENT_BODY (inline string) or
+    EVENT_BODY_FILE (a workspace-relative path — useful for multi-line
+    content like test evidence summaries built by an earlier task).
+
+    Best-effort on the Snow side: a Snow failure logs a warning and
+    continues. The GitLab comment is also best-effort when called from a
+    finally block (the run's outcome is already determined); pipelines
+    that need GitLab posting to be load-bearing should keep their own
+    posting task and use this only for the Snow side.
+  params:
+    - name: EVENT_BODY
+      type: string
+      description: The event content to post (inline). Empty = read from EVENT_BODY_FILE.
+      default: ""
+    - name: EVENT_BODY_FILE
+      type: string
+      description: Workspace-relative path to the event body file (used when EVENT_BODY is empty).
+      default: ""
+    - name: GIT_URL
+      type: string
+      description: HTTPS URL of the GitLab project (the issue's project).
+    - name: ISSUE_IID
+      type: string
+      description: GitLab issue number (project-scoped iid).
+    # ---------------- GitLab ----------------
+    - name: GIT_HOST
+      type: string
+      description: GitLab host, e.g. gitlab-gitlab.apps.cluster.example.com.
+      default: ""
+    - name: SCM_PROVIDER
+      type: string
+      description: gitlab | github
+      default: gitlab
+    - name: SCM_SECRET_NAME
+      type: string
+      description: Secret with the SCM token (token + username keys).
+      default: scm-auth-secret
+    # ---------------- Snow ----------------
+    - name: SNOW_BASE_URL
+      type: string
+      description: Base URL of the snow-mock API. Empty = skip Snow.
+      default: ""
+    - name: SNOW_SECRET_NAME
+      type: string
+      description: Secret with snow-mock Basic auth (username + password keys).
+      default: tssc-snow-api
+    - name: SNOW_INCIDENT_NUMBER
+      type: string
+      description: Explicit Snow incident number (overrides the correlation lookup).
+      default: ""
+    # ---------------- Correlation ----------------
+    - name: MARKER_KEY
+      type: string
+      description: The key to look for in the issue body to extract the correlation ID.
+      default: "CVE_ID"
+    - name: MARKER_PREFIX
+      type: string
+      description: The prefix prepended to the correlation ID to form the Snow incident's guid.
+      default: "cve-"
+    - name: GIT_IMAGE
+      type: string
+      description: Image this task runs in (needs curl, jq, glab or gh).
+      default: quay.io/sscdemo/ai-agent-maven-aider:v1.0.1
+  workspaces:
+    - name: source
+      optional: true
+  results:
+    - name: GITLAB_POSTED
+      description: '"1" if the GitLab comment was posted, "0" otherwise.'
+    - name: SNOW_POSTED
+      description: '"1" if the Snow comment was posted, "0" otherwise.'
+    - name: SNOW_INCIDENT
+      description: The Snow incident number that was commented on (empty = none found).
+  volumes:
+    - name: scm-secret
+      secret:
+        secretName: $(params.SCM_SECRET_NAME)
+        optional: true
+    - name: snow-secret
+      secret:
+        secretName: $(params.SNOW_SECRET_NAME)
+        optional: true
+  steps:
+    - name: record
+      image: $(params.GIT_IMAGE)
+      workingDir: $(workspaces.source.path)
+      volumeMounts:
+        - name: scm-secret
+          mountPath: /run/secrets/scm
+          readOnly: true
+        - name: snow-secret
+          mountPath: /run/secrets/snow
+          readOnly: true
+      env:
+        - name: HOME
+          value: /tekton/home
+        - name: EVENT_BODY
+          value: $(params.EVENT_BODY)
+        - name: EVENT_BODY_FILE
+          value: $(params.EVENT_BODY_FILE)
+        - name: GIT_URL
+          value: $(params.GIT_URL)
+        - name: ISSUE_IID
+          value: $(params.ISSUE_IID)
+        - name: GIT_HOST
+          value: $(params.GIT_HOST)
+        - name: SCM_PROVIDER
+          value: $(params.SCM_PROVIDER)
+        - name: SNOW_BASE_URL
+          value: $(params.SNOW_BASE_URL)
+        - name: SNOW_INCIDENT_NUMBER
+          value: $(params.SNOW_INCIDENT_NUMBER)
+        - name: MARKER_KEY
+          value: $(params.MARKER_KEY)
+        - name: MARKER_PREFIX
+          value: $(params.MARKER_PREFIX)
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+
+        printf '0' > "$(results.GITLAB_POSTED.path)"
+        printf '0' > "$(results.SNOW_POSTED.path)"
+        printf '' > "$(results.SNOW_INCIDENT.path)"
+
+        # --- resolve the event body ------------------------------------------
+        BODY="${EVENT_BODY}"
+        # Reject symlinks: the body file lives on the shared workspace, and a
+        # symlink there could point at a mounted secret (/run/secrets/scm/token,
+        # /run/secrets/snow/password) — reading it would post the credential as
+        # the comment body.
+        if [ -z "${BODY}" ] && [ -n "${EVENT_BODY_FILE}" ] && [ ! -L "${EVENT_BODY_FILE}" ] && [ -f "${EVENT_BODY_FILE}" ]; then
+          BODY="$(cat "${EVENT_BODY_FILE}")"
+        fi
+        if [ -z "${BODY}" ]; then
+          echo "No event body (EVENT_BODY empty and EVENT_BODY_FILE absent or empty); nothing to record."
+          exit 0
+        fi
+        # An issue number OR an explicit Snow incident number is required:
+        # with only an explicit incident the GitLab leg is skipped and the
+        # event goes to Snow alone (a manual run can carry
+        # snow-incident-number with no SCM issue at all).
+        if [ -z "${ISSUE_IID}" ] && [ -z "${SNOW_INCIDENT_NUMBER}" ]; then
+          echo "No GitLab issue number (ISSUE_IID empty) and no explicit Snow incident; nothing to record."
+          exit 0
+        fi
+
+        # --- derive GitLab coordinates ----------------------------------------
+        REPO_PATH="$(echo "${GIT_URL}" | sed -E 's#^https?://##; s#^[^/]+/##; s#\.git$##')"
+        if [ -z "${GIT_HOST}" ]; then
+          GIT_HOST="$(echo "${GIT_URL}" | sed -E 's#^https?://##; s#/.*$##')"
+        fi
+
+        # --- 1. Post on the GitLab issue --------------------------------------
+        if [ -z "${ISSUE_IID}" ]; then
+          echo "No GitLab issue number (ISSUE_IID empty); skipping the GitLab comment, recording on Snow only."
+        elif [ -f /run/secrets/scm/token ]; then
+          TOKEN="$(cat /run/secrets/scm/token)"
+          case "${SCM_PROVIDER}" in
+            gitlab)
+              export GITLAB_HOST="${GIT_HOST}" GITLAB_TOKEN="${TOKEN}"
+              if glab issue note "${ISSUE_IID}" -R "${REPO_PATH}" -m "${BODY}" 2>/dev/null; then
+                echo "GitLab comment posted to ${REPO_PATH}#${ISSUE_IID}."
+                printf '1' > "$(results.GITLAB_POSTED.path)"
+              else
+                echo "warning: GitLab comment on ${REPO_PATH}#${ISSUE_IID} failed." >&2
+              fi
+              ;;
+            github)
+              export GH_HOST="${GIT_HOST}" GH_TOKEN="${TOKEN}"
+              if echo "${BODY}" | gh issue comment "${ISSUE_IID}" -R "${REPO_PATH}" --body-file - 2>/dev/null; then
+                echo "GitHub comment posted to ${REPO_PATH}#${ISSUE_IID}."
+                printf '1' > "$(results.GITLAB_POSTED.path)"
+              else
+                echo "warning: GitHub comment on ${REPO_PATH}#${ISSUE_IID} failed." >&2
+              fi
+              ;;
+          esac
+        else
+          echo "SCM credentials not found; skipping GitLab comment."
+        fi
+
+        # --- 2. Resolve the correlated Snow incident ---------------------------
+        # Skip entirely when Snow isn't configured.
+        if [ -z "${SNOW_BASE_URL}" ] || [ ! -f /run/secrets/snow/password ]; then
+          echo "Snow not configured; skipping Snow comment."
+          exit 0
+        fi
+        SNOW_USER="$(cat /run/secrets/snow/username 2>/dev/null || echo demo)"
+        SNOW_PASS="$(cat /run/secrets/snow/password)"
+
+        SNOW_INC="${SNOW_INCIDENT_NUMBER}"
+        if [ -z "${SNOW_INC}" ]; then
+          # Read the issue body to extract the correlation ID from the marker.
+          ISSUE_BODY=""
+          case "${SCM_PROVIDER}" in
+            gitlab)
+              export GITLAB_HOST="${GIT_HOST}" GITLAB_TOKEN="${TOKEN}"
+              ISSUE_BODY="$(glab issue view "${ISSUE_IID}" -R "${REPO_PATH}" 2>/dev/null || true)"
+              ;;
+            github)
+              export GH_HOST="${GIT_HOST}" GH_TOKEN="${TOKEN}"
+              ISSUE_BODY="$(gh issue view "${ISSUE_IID}" -R "${REPO_PATH}" --json body -q .body 2>/dev/null || true)"
+              ;;
+          esac
+          CORRELATION_ID="$(echo "${ISSUE_BODY}" | sed -n "/${MARKER_KEY}: /s/^${MARKER_KEY}: //p" | tr -d '"' | head -1)"
+
+          if [ -n "${CORRELATION_ID}" ]; then
+            ci_enc="$(printf '%s' "${REPO_PATH}" | jq -sRr @uri)"
+            guid_enc="$(printf '%s' "${MARKER_PREFIX}${CORRELATION_ID}" | jq -sRr @uri)"
+            # Guard the response: Snow returning an HTML error page makes jq fail,
+            # and under set -e that would terminate the task after the GitLab
+            # comment was already posted. Treat unparseable as "not found".
+            snow_resp="$(curl -sS --max-time 15 -u "${SNOW_USER}:${SNOW_PASS}" \
+              "${SNOW_BASE_URL}/api/v1/incidents?cmdb_ci=${ci_enc}&guid=${guid_enc}&open_only=1&limit=1" 2>/dev/null || echo '{}')"
+            SNOW_INC="$(printf '%s' "${snow_resp}" | jq -r '.result[0].number // empty' 2>/dev/null || true)"
+            if [ -z "${SNOW_INC}" ] && printf '%s' "${snow_resp}" | jq -e . >/dev/null 2>&1; then
+              : # valid JSON but no result -- genuinely not found
+            elif [ -z "${SNOW_INC}" ]; then
+              echo "warning: Snow lookup returned unparseable response; skipping Snow comment." >&2
+            fi
+          else
+            echo "No ${MARKER_KEY} found in ${REPO_PATH}#${ISSUE_IID}; cannot resolve Snow incident."
+          fi
+        fi
+
+        if [ -z "${SNOW_INC}" ]; then
+          echo "No correlated Snow incident found; GitLab comment only."
+          exit 0
+        fi
+        printf '%s' "${SNOW_INC}" > "$(results.SNOW_INCIDENT.path)"
+
+        # --- 3. Post on the Snow incident -------------------------------------
+        http="$(curl -sS -o /dev/null -w '%{http_code}' \
+          -u "${SNOW_USER}:${SNOW_PASS}" \
+          -H "Content-Type: application/json" \
+          -X POST --data "$(jq -n --arg b "${BODY}" \
+            '{body: $b, created_by: "tssc-pipeline", type: "additional_comments"}')" \
+          "${SNOW_BASE_URL}/api/v1/incidents/${SNOW_INC}/comments" --max-time 15 2>/dev/null || echo 000)"
+        if [ "${http}" = "201" ] || [ "${http}" = "200" ]; then
+          echo "Snow comment posted to ${SNOW_INC}."
+          printf '1' > "$(results.SNOW_POSTED.path)"
+        else
+          echo "warning: Snow comment on ${SNOW_INC} failed (HTTP ${http})." >&2
+        fi

@@ -1,57 +1,41 @@
 apiVersion: tekton.dev/v1
 kind: Task
 metadata:
-  name: comment-test-evidence
+  name: write-test-evidence
   labels:
     app.kubernetes.io/part-of: maven-build-ci
   annotations:
     tekton.dev/pipelines.minVersion: "0.41.0"
-    tekton.dev/tags: "git, issue, testing, evidence"
+    tekton.dev/tags: "testing, evidence"
 spec:
   description: >-
-    Post a test-summary evidence comment on a GitLab/GitHub issue. Parses the
-    Maven Failsafe reports (target/failsafe-reports/*.txt) left on the
-    workspace by the test run, aggregates them (total tests / failures /
-    errors / skipped, plus a per-class table), and submits the summary as an
-    issue comment via glab (GitLab) or gh (GitHub).
+    Write the test-summary evidence body to the shared workspace as
+    lifecycle-event-body.md -- the file the record-lifecycle-event finally
+    task reads (EVENT_BODY_FILE) and posts, as the SINGLE poster, to the
+    correlated GitLab issue and Snow incident. This task deliberately does
+    NOT post anything itself: an earlier design had it comment on the issue
+    directly while record-lifecycle-event posted the same body again, and
+    every issue carried the evidence twice.
 
-    This task is the SUCCESS TAIL of the image-test pipelines: place it after
-    the test task in the DAG (not in finally), so Tekton's ordinary
+    Parses the Maven Failsafe reports (target/failsafe-reports/*.txt) left
+    on the workspace by the test run and aggregates them (total tests /
+    failures / errors / skipped, plus a per-class table) into a markdown
+    body.
+
+    This task is the SUCCESS TAIL of the image-test pipelines: place it
+    after the test task in the DAG (not in finally), so Tekton's ordinary
     task-failure semantics skip it when tests fail -- the issue only gets
-    evidence for a run that passed. It FAILS the run when it cannot post a
-    comment it was asked to post: an issue that asked for evidence and did
-    not get it is a failed requirement, not a warning.
-
-    Auth comes from the SCM_SECRET_NAME secret (keys: token, username), the
-    same secret open-pr/open-cve-issues use.
+    a PASSED body for a run that passed. The pipelines' finally section
+    carries the failure body (a record-lifecycle-event invocation gated on
+    the test task's status). It FAILS the run when the test step claimed
+    success but left no reports -- a broken test invocation (e.g. a
+    -Dit.test pattern matching zero classes) must not look like passing
+    silence.
   params:
     - name: SUBDIRECTORY
       type: string
       description: Project subdirectory within the source workspace (where target/ lives).
       default: source
-    - name: GIT_URL
-      type: string
-      description: HTTPS URL of the project repository (the issue's project).
-    - name: GIT_HOST
-      type: string
-      description: >-
-        SCM host, e.g. gitlab-gitlab.apps.cluster.example.com. Empty derives
-        it from GIT_URL.
-      default: ""
-    - name: SCM_PROVIDER
-      type: string
-      description: gitlab | github
-      default: gitlab
-    - name: ISSUE_IID
-      type: string
-      description: >-
-        Project-scoped number of the issue to comment on. Empty (the default)
-        skips the comment entirely -- a manual run with no issue records its
-        evidence only in the PipelineRun log.
-      default: ""
-    - name: SCM_SECRET_NAME
-      type: string
-      default: scm-auth-secret
     - name: TEST_CATEGORY
       type: string
       description: Test category this evidence is for (functional | integration).
@@ -63,6 +47,10 @@ spec:
     - name: IMAGE
       type: string
       description: The container image the tests ran against (shown in the evidence body).
+      default: ""
+    - name: GIT_URL
+      type: string
+      description: HTTPS URL of the project repository (shown in the evidence body).
       default: ""
     - name: SOURCE_COMMIT
       type: string
@@ -82,54 +70,40 @@ spec:
     - name: GIT_IMAGE
       type: string
       description: >-
-        Image this task runs in. It MUST contain the SCM CLI it calls (glab
-        for GitLab, gh for GitHub). The pipeline overrides this with the agent
-        image, which bundles both (plus git). The default below
-        (pipelines-git-init) ships git ONLY -- override it when running this
-        task standalone.
+        Image this task runs in. It only needs bash and awk (the agent image
+        and the pipelines-git-init default both qualify).
       default: registry.redhat.io/openshift-pipelines/pipelines-git-init-rhel8:latest
   workspaces:
     - name: source
-      description: Workspace carrying the tested project (target/failsafe-reports/).
+      description: Workspace carrying the tested project (target/failsafe-reports/); the body is written to lifecycle-event-body.md at its root.
   results:
     - name: TESTS_TOTAL
       description: Total tests found in the failsafe reports.
     - name: TESTS_FAILED
       description: Failures + errors across the failsafe reports.
-  volumes:
-    - name: scm-secret
-      secret:
-        secretName: $(params.SCM_SECRET_NAME)
-        optional: false
   steps:
-    - name: comment-evidence
+    - name: write-evidence
       image: $(params.GIT_IMAGE)
       workingDir: "$(workspaces.source.path)/$(params.SUBDIRECTORY)"
-      volumeMounts:
-        - name: scm-secret
-          mountPath: /run/secrets/scm
-          readOnly: true
       env:
         - name: HOME
           value: /tekton/home
-        - name: GIT_URL
-          value: $(params.GIT_URL)
-        - name: GIT_HOST
-          value: $(params.GIT_HOST)
-        - name: SCM_PROVIDER
-          value: $(params.SCM_PROVIDER)
-        - name: ISSUE_IID
-          value: $(params.ISSUE_IID)
       script: |
         #!/usr/bin/env bash
         set -euo pipefail
+
+        # Remove any body left by an EARLIER run on a reused workspace
+        # before this run has produced one: the finally recorder is gated
+        # on this task's success, but the belt-and-braces guarantee that a
+        # stale PASSED summary can never be posted is deleting it up front.
+        rm -f "$(workspaces.source.path)/lifecycle-event-body.md"
 
         REPORT_DIR="target/failsafe-reports"
         if [ ! -d "${REPORT_DIR}" ] || ! ls "${REPORT_DIR}"/*.txt >/dev/null 2>&1; then
           echo "ERROR: no Failsafe reports under ${REPORT_DIR}." >&2
           echo "       The test step claimed success but left no reports -- that is a" >&2
           echo "       broken test invocation (e.g. a -Dit.test pattern matching zero" >&2
-          echo "       classes), not evidence. Refusing to post an empty summary." >&2
+          echo "       classes), not evidence. Refusing to write an empty summary." >&2
           exit 1
         fi
 
@@ -144,7 +118,7 @@ spec:
             if (match($0, /Tests run: [0-9]+/))      tests    = substr($0, RSTART + 11, RLENGTH - 11) + 0
             if (match($0, /Failures: [0-9]+/))       failures = substr($0, RSTART + 10, RLENGTH - 10) + 0
             if (match($0, /Errors: [0-9]+/))         errors   = substr($0, RSTART + 8,  RLENGTH - 8)  + 0
-            if (match($0, /Skipped: [0-9]+/))        skipped  = substr($0, RSTART + 9,  RLENGTH - 9)  + 0
+            if (match($0, /Skipped: [0-9]+/))        skipped  = substr($0, RSTART + 9,  RLENGTH - 9) + 0
             T += tests; F += failures; E += errors; S += skipped
             rows[++n] = sprintf("| %s | %d | %d | %d | %d |", cls, tests, failures, errors, skipped)
           }
@@ -159,27 +133,6 @@ spec:
         printf '%s' "$((F + E))" > "$(results.TESTS_FAILED.path)"
         echo "Failsafe totals: tests=${T} failures=${F} errors=${E} skipped=${S}"
 
-        if [ -z "${ISSUE_IID}" ]; then
-          echo "ISSUE_IID empty -- no issue to comment on; evidence lives in this PipelineRun's log."
-          exit 0
-        fi
-
-        TOKEN="$(cat /run/secrets/scm/token)"
-
-        # Repo path (group/project) from GIT_URL, stripping scheme/creds/.git
-        # -- same derivation as open-cve-issues.
-        REPO_PATH="$(echo "${GIT_URL}" | sed -E 's#^https?://##; s#^[^/]+/##; s#\.git$##')"
-        if [ -z "${GIT_HOST}" ]; then
-          GIT_HOST="$(echo "${GIT_URL}" | sed -E 's#^https?://##; s#/.*$##')"
-          echo "GIT_HOST not set; derived '${GIT_HOST}' from GIT_URL."
-        fi
-
-        case "${SCM_PROVIDER}" in
-          gitlab) export GITLAB_HOST="${GIT_HOST}" GITLAB_TOKEN="${TOKEN}" ;;
-          github) export GH_HOST="${GIT_HOST}"     GH_TOKEN="${TOKEN}"    ;;
-          *) echo "Unsupported SCM_PROVIDER: ${SCM_PROVIDER}" >&2; exit 1 ;;
-        esac
-
         SHORT_COMMIT="$(echo "$(params.SOURCE_COMMIT)" | cut -c1-12)"
         NOW="$(date -u '+%Y-%m-%d %H:%M UTC')"
 
@@ -191,7 +144,7 @@ spec:
           echo "| | |"
           echo "|---|---|"
           echo "| Image | \`$(params.IMAGE)\` |"
-          [ -n "${SHORT_COMMIT}" ] && echo "| Source | $(params.GIT_URL) @ ${SHORT_COMMIT} |"
+          [ -n "$(params.GIT_URL)" ] && [ -n "${SHORT_COMMIT}" ] && echo "| Source | $(params.GIT_URL) @ ${SHORT_COMMIT} |"
           [ -n "$(params.NAMESPACE)" ] && echo "| Test namespace | \`$(params.NAMESPACE)\` (ephemeral, removed after the run) |"
           echo "| Recorded | ${NOW} |"
           echo
@@ -204,19 +157,12 @@ spec:
           [ -n "$(params.PIPELINE_RUN_NAME)" ] && echo "*Posted automatically by the image-test pipeline (PipelineRun: \`$(params.PIPELINE_RUN_NAME)\`).*"
         } > /tmp/evidence.md
 
-        echo "---- evidence comment ----"
+        echo "---- evidence body ----"
         cat /tmp/evidence.md
-        echo "--------------------------"
+        echo "-----------------------"
 
-        case "${SCM_PROVIDER}" in
-          gitlab)
-            # Command substitution preserves the newlines inside the argument.
-            glab issue note "${ISSUE_IID}" -R "${REPO_PATH}" \
-              -m "$(cat /tmp/evidence.md)"
-            ;;
-          github)
-            gh issue comment "${ISSUE_IID}" -R "${REPO_PATH}" \
-              --body-file /tmp/evidence.md
-            ;;
-        esac
-        echo "Evidence comment posted to ${REPO_PATH}#${ISSUE_IID}."
+        # Hand the body to the record-lifecycle-event finally task: it reads
+        # EVENT_BODY_FILE from the shared workspace and posts -- once -- to
+        # the correlated GitLab issue and Snow incident.
+        cp /tmp/evidence.md "$(workspaces.source.path)/lifecycle-event-body.md"
+        echo "Evidence body written to workspace for lifecycle recording."

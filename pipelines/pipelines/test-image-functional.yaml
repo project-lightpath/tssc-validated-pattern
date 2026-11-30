@@ -19,8 +19,8 @@ metadata:
 spec:
   # Linear chain with a parallel head: clone-repository ∥ create-test-namespace
   #   -> deploy-app-image -> run-tests (failsafe *FT against the deployed app)
-  #   -> comment-test-evidence
-  #   finally: cleanup-test-namespace
+  #   -> write-test-evidence
+  #   finally: record-lifecycle-event (success OR failure body) + cleanup
   #
   # IMAGE-LEVEL test evidence: deploy the exact container image a CI pipeline
   # published (not a rebuild from source) into a PER-RUN EPHEMERAL NAMESPACE,
@@ -102,6 +102,14 @@ spec:
         default is the quay-push robot's secret). Point it at a Secret that
         does not exist to skip pull authentication (public image).
       default: quay-push
+    - name: snow-api-url
+      type: string
+      description: Base URL of the snow-mock API.
+      default: http://snow-mock.snow.svc.cluster.local:8080
+    - name: snow-secret-name
+      type: string
+      description: Secret with snow-mock Basic auth credentials.
+      default: tssc-snow-api
     - name: health-path
       type: string
       description: >-
@@ -112,9 +120,9 @@ spec:
         resolves it per application).
       default: /actuator/health
   results:
-    # description: "" matches what the Tekton API server materializes on
-    # write; a git manifest without it reads as permanent drift and the
-    # tekton-pipelines Application never converges to Synced.
+    # description: "" on every result matches what the Tekton API server
+    # materializes on write; without it in git the API-added field reads as
+    # drift and the Application never converges to Synced.
     - name: CHAINS-GIT_URL
       description: ""
       value: $(tasks.clone-repository.results.url)
@@ -204,33 +212,28 @@ spec:
 
     # Success tail: a DAG task (NOT a finally task), so Tekton's ordinary
     # task-failure semantics skip it when run-tests fails -- the issue only
-    # receives evidence for a run that passed. It deliberately FAILS the run
-    # when it cannot post a comment it was asked to post.
-    - name: comment-test-evidence
+    # receives evidence for a run that passed. It still FAILS the run when
+    # the test step claimed success but left no reports (a broken invocation
+    # must not look like passing silence). POSTING the evidence is best-effort
+    # bookkeeping done by the finally recorder: a failed post logs a warning
+    # and never fails the run.
+    - name: write-test-evidence
       runAfter:
         - run-tests
       taskRef:
         kind: Task
-        name: comment-test-evidence
+        name: write-test-evidence
       params:
         - name: SUBDIRECTORY
           value: $(params.subdirectory)
-        - name: GIT_URL
-          value: $(params.git-url)
-        - name: GIT_HOST
-          value: $(params.git-host)
-        - name: SCM_PROVIDER
-          value: $(params.scm-provider)
-        - name: ISSUE_IID
-          value: $(params.issue-iid)
-        - name: SCM_SECRET_NAME
-          value: $(params.scm-secret-name)
         - name: TEST_CATEGORY
           value: functional
         - name: TEST_PATTERN
           value: "*FT"
         - name: IMAGE
           value: $(params.image)
+        - name: GIT_URL
+          value: $(params.git-url)
         - name: SOURCE_COMMIT
           value: $(tasks.clone-repository.results.commit)
         - name: NAMESPACE
@@ -248,6 +251,94 @@ spec:
   # PipelineRun context, NOT from the create task's results, so the cleanup
   # still runs correctly when the create task itself failed partway.
   finally:
+    # record-lifecycle-event is the SINGLE poster to the GitLab issue (and
+    # the correlated Snow incident) -- the old design also had
+    # comment-test-evidence post directly, and every issue carried the same
+    # evidence twice. Finally tasks run in parallel and CANNOT be ordered
+    # (runAfter is rejected under spec.finally), so the success and failure
+    # bodies are split across two invocations guarded by the test task's
+    # status: exactly one of them runs. Both are best-effort.
+    - name: record-test-evidence
+      # Success: the body written by write-test-evidence (full failsafe
+      # summary). Gated on the WRITER's status, not run-tests': if the
+      # writer failed or was skipped (tests failed, or reports missing),
+      # this must not run -- on a reused workspace it could otherwise post
+      # a stale lifecycle-event-body.md from an earlier run.
+      when:
+        - input: $(tasks.write-test-evidence.status)
+          operator: in
+          values: ["Succeeded"]
+      taskRef:
+        kind: Task
+        name: record-lifecycle-event
+      params:
+        - name: EVENT_BODY_FILE
+          value: lifecycle-event-body.md
+        - name: GIT_URL
+          value: $(params.git-url)
+        - name: ISSUE_IID
+          value: $(params.issue-iid)
+        - name: GIT_HOST
+          value: $(params.git-host)
+        - name: SCM_PROVIDER
+          value: $(params.scm-provider)
+        - name: SCM_SECRET_NAME
+          value: $(params.scm-secret-name)
+        - name: SNOW_BASE_URL
+          value: $(params.snow-api-url)
+        - name: SNOW_SECRET_NAME
+          value: $(params.snow-secret-name)
+        - name: GIT_IMAGE
+          value: $(params.agent-image)
+      workspaces:
+        - name: source
+          workspace: workspace
+    - name: record-test-failure
+      # Failure (or the test task never ran -- a skipped task's status is
+      # not Succeeded either): an inline body, because no report summary
+      # exists to write. Param values support $(params.*) and context
+      # substitutions, so the body names the exact image and run.
+      when:
+        - input: $(tasks.run-tests.status)
+          operator: notin
+          values: ["Succeeded"]
+      taskRef:
+        kind: Task
+        name: record-lifecycle-event
+      params:
+        - name: EVENT_BODY
+          value: |
+            ## ❌ Image test run FAILED — functional suite (*FT)
+
+            The functional test suite did not pass, so no test-summary
+            evidence is available for this image.
+
+            | | |
+            |---|---|
+            | Image | `$(params.image)` |
+            | Source | $(params.git-url) |
+            | PipelineRun | `$(context.pipelineRun.name)` |
+
+            See the PipelineRun log for the failing step; promotion is
+            blocked until the suite passes.
+
+            *Posted automatically by the image-test pipeline's failure recorder.*
+        - name: GIT_URL
+          value: $(params.git-url)
+        - name: ISSUE_IID
+          value: $(params.issue-iid)
+        - name: GIT_HOST
+          value: $(params.git-host)
+        - name: SCM_PROVIDER
+          value: $(params.scm-provider)
+        - name: SCM_SECRET_NAME
+          value: $(params.scm-secret-name)
+        - name: SNOW_BASE_URL
+          value: $(params.snow-api-url)
+        - name: SNOW_SECRET_NAME
+          value: $(params.snow-secret-name)
+        - name: GIT_IMAGE
+          value: $(params.agent-image)
     - name: cleanup-test-namespace
       taskRef:
         kind: Task

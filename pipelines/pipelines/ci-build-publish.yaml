@@ -223,12 +223,16 @@ spec:
       default: "0"
   results:
     - name: IMAGE_URL
+      description: ""
       value: $(tasks.build-container.results.IMAGE_URL)
     - name: IMAGE_DIGEST
+      description: ""
       value: $(tasks.build-container.results.IMAGE_DIGEST)
     - name: CHAINS-GIT_URL
+      description: ""
       value: $(tasks.clone-repository.results.url)
     - name: CHAINS-GIT_COMMIT
+      description: ""
       value: $(tasks.clone-repository.results.commit)
   tasks:
     # The install-time PipelineRuns-as-Code runs (fired by the seeding

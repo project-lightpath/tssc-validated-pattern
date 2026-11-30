@@ -396,7 +396,7 @@ POLL_SECONDS = 30
 # from, and evidence comments on the issue (issue-iid).
 # ---------------------------------------------------------------------------
 TASKS = ["clone-repository", "create-test-namespace", "deploy-app-image",
-         "run-tests", "comment-test-evidence", "cleanup-test-namespace"]
+         "run-tests", "write-test-evidence", "cleanup-test-namespace"]
 
 def test_run(pipeline):
     return {
@@ -522,6 +522,23 @@ body = {
             # CVE is only done once the fix ships to prod. Dev/qa promotions
             # reference the issue without closing it.
             {"name": "issue-action", "value": "Closes"},
+            # Snow lifecycle recording: gitops-cd-prod's finally
+            # record-lifecycle-event is when-gated on snow-issue-iid -- the
+            # GitLab issue drives the Snow correlation (the task reads the
+            # issue's cve-decision marker to derive the incident's guid).
+            # Without these params the finally is skipped entirely and the
+            # incident never learns the fix shipped to prod. snow-api-url is
+            # the in-cluster service DNS -- cluster-agnostic, no domain to
+            # rewrite (the same literal the test pipelines default to).
+            {"name": "snow-issue-iid", "value": BUILD["issue_iid"]},
+            {"name": "snow-git-url", "value": BUILD["git_url"]},
+            {"name": "snow-git-host", "value": COORDS["git_host"]},
+            # The lifecycle task reads the ISSUE with the app's own token
+            # (issue body -> cve-decision marker -> Snow correlation), and
+            # posts the GitLab note with it: per-app, like everywhere else.
+            {"name": "snow-scm-secret-name", "value": COORDS["secret_name"]},
+            {"name": "snow-api-url",
+             "value": "http://snow-mock.snow.svc.cluster.local:8080"},
         ],
     },
 }

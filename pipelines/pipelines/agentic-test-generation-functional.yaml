@@ -110,14 +110,19 @@ spec:
       default: user123
   results:
     - name: CHAINS-GIT_URL
+      description: ""
       value: $(tasks.clone-repository.results.url)
     - name: CHAINS-GIT_COMMIT
+      description: ""
       value: $(tasks.clone-repository.results.commit)
     - name: TESTS_ADDED
+      description: ""
       value: $(tasks.ai-generate-tests-functional.results.TESTS_ADDED)
     - name: PR_URL
+      description: ""
       value: $(tasks.open-pr.results.PR_URL)
     - name: APP_BASE_URL
+      description: ""
       value: $(tasks.deploy-app-under-test.results.APP_BASE_URL)
   tasks:
     - name: clone-repository
@@ -127,6 +132,7 @@ spec:
         - name: revision
           value: $(params.revision)
       taskRef:
+        kind: Task
         name: git-clone
       workspaces:
         - name: output
@@ -162,6 +168,7 @@ spec:
       runAfter:
         - verify-commit
       taskRef:
+        kind: Task
         name: maven
       workspaces:
         - name: source
@@ -179,6 +186,7 @@ spec:
       runAfter:
         - package
       taskRef:
+        kind: Task
         name: deploy-app-under-test
       params:
         - name: SUBDIRECTORY
@@ -197,6 +205,7 @@ spec:
       runAfter:
         - deploy-app-under-test
       taskRef:
+        kind: Task
         name: ai-generate-tests-functional
       params:
         - name: SUBDIRECTORY
@@ -238,6 +247,7 @@ spec:
       runAfter:
         - ai-generate-tests-functional
       taskRef:
+        kind: Task
         name: reset-app-under-test
       when:
         - input: $(tasks.ai-generate-tests-functional.results.TESTS_ADDED)
@@ -251,6 +261,7 @@ spec:
       runAfter:
         - reset-app-under-test
       taskRef:
+        kind: Task
         name: maven
       when:
         - input: $(tasks.ai-generate-tests-functional.results.TESTS_ADDED)
@@ -292,6 +303,7 @@ spec:
       runAfter:
         - re-run-tests
       taskRef:
+        kind: Task
         name: open-pr-tests
       when:
         - input: $(tasks.ai-generate-tests-functional.results.TESTS_ADDED)
@@ -331,6 +343,7 @@ spec:
   finally:
     - name: cleanup-app-under-test
       taskRef:
+        kind: Task
         name: cleanup-app-under-test
       params:
         - name: APP_NAME

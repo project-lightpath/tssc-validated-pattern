@@ -85,12 +85,16 @@ spec:
       default: quay.io/sscdemo/ai-agent-maven-aider:v1.0.1
   results:
     - name: CHAINS-GIT_URL
+      description: ""
       value: $(tasks.clone-repository.results.url)
     - name: CHAINS-GIT_COMMIT
+      description: ""
       value: $(tasks.clone-repository.results.commit)
     - name: TESTS_ADDED
+      description: ""
       value: $(tasks.ai-generate-tests-integration.results.TESTS_ADDED)
     - name: PR_URL
+      description: ""
       value: $(tasks.open-pr.results.PR_URL)
   tasks:
     - name: clone-repository
@@ -100,6 +104,7 @@ spec:
         - name: revision
           value: $(params.revision)
       taskRef:
+        kind: Task
         name: git-clone
       workspaces:
         - name: output
@@ -135,6 +140,7 @@ spec:
       runAfter:
         - verify-commit
       taskRef:
+        kind: Task
         name: maven
       workspaces:
         - name: source
@@ -145,6 +151,7 @@ spec:
       runAfter:
         - package
       taskRef:
+        kind: Task
         name: ai-generate-tests-integration
       params:
         - name: SUBDIRECTORY
@@ -168,6 +175,7 @@ spec:
       runAfter:
         - ai-generate-tests-integration
       taskRef:
+        kind: Task
         name: maven
       when:
         - input: $(tasks.ai-generate-tests-integration.results.TESTS_ADDED)
@@ -218,6 +226,7 @@ spec:
       runAfter:
         - re-run-tests
       taskRef:
+        kind: Task
         name: open-pr-tests
       when:
         - input: $(tasks.ai-generate-tests-integration.results.TESTS_ADDED)

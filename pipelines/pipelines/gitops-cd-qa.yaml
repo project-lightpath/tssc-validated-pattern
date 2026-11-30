@@ -118,6 +118,37 @@ spec:
         Image the promotion runs in (must bundle git + glab). The agent image
         is reused so no new image has to be built or pulled for CD.
       default: quay.io/sscdemo/ai-agent-maven-aider:v1.0.1
+    - name: snow-api-url
+      type: string
+      description: Base URL of the snow-mock API (empty = skip Snow).
+      default: ""
+    - name: snow-secret-name
+      type: string
+      description: Secret with snow-mock Basic auth credentials.
+      default: tssc-snow-api
+    - name: snow-issue-iid
+      type: string
+      description: >-
+        GitLab issue number correlated with the Snow incident to update.
+        Empty (the default) skips the lifecycle event.
+      default: ""
+    - name: snow-git-url
+      type: string
+      description: The application repo URL (for GitLab issue + Snow cmdb_ci). Empty = skip.
+      default: ""
+    - name: snow-git-host
+      type: string
+      description: GitLab host for the application repo.
+      default: ""
+    - name: snow-scm-secret-name
+      type: string
+      description: >-
+        App repo token Secret the lifecycle task reads the issue with (it
+        needs the issue body to derive the Snow correlation). Per app: a
+        GitLab project bot is a member of exactly one project, so a
+        lightwell promotion must read lightwell's issue with lightwell's
+        own token, not the spring-boot default.
+      default: scm-auth-secret
   results:
     - name: MR_URL
       description: URL of the promotion MR (empty if the tag was already current).
@@ -155,3 +186,32 @@ spec:
       taskRef:
         kind: Task
         name: gitops-bump-image
+
+  finally:
+    - name: record-lifecycle-event
+      taskRef:
+        kind: Task
+        name: record-lifecycle-event
+      when:
+        - input: $(params.snow-issue-iid)
+          operator: notin
+          values: [""]
+      params:
+        - name: EVENT_BODY
+          value: "qa promotion MR: $(tasks.gitops-bump-image.results.MR_URL)"
+        - name: GIT_URL
+          value: $(params.snow-git-url)
+        - name: ISSUE_IID
+          value: $(params.snow-issue-iid)
+        - name: GIT_HOST
+          value: $(params.snow-git-host)
+        - name: SCM_PROVIDER
+          value: gitlab
+        - name: SCM_SECRET_NAME
+          value: $(params.snow-scm-secret-name)
+        - name: SNOW_BASE_URL
+          value: $(params.snow-api-url)
+        - name: SNOW_SECRET_NAME
+          value: $(params.snow-secret-name)
+        - name: GIT_IMAGE
+          value: quay.io/sscdemo/ai-agent-maven-aider:v1.0.1

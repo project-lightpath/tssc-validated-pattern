@@ -29,8 +29,8 @@ spec:
     - name: source
   steps:
     - name: remediate
-      image: quay.io/project-lightpath/tssc-cli-tools:latest
-      imagePullPolicy: Always
+      # Pinned by digest.
+      image: quay.io/project-lightpath/tssc-cli-tools@sha256:7ec9faade28dd6fd6686f7d146289853fc9b8ddca28f6a9444dbd4279495f5ae
       securityContext:
         # The checkout is owned by UID 0, and tssc replaces POMs in place.
         runAsUser: 0

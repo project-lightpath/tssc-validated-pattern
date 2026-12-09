@@ -33,7 +33,6 @@ flowchart TB
         analyze -- opens --> issue["(GitLab)<br/>CVE Issue"]
     end
 
-    user(["User"])
     ao["(AO)<br/>Orchestrator"]
 
     subgraph workflow["2 · Remediate Test Promote"]
@@ -53,7 +52,6 @@ flowchart TB
     end
 
     discover -- "CVE issues" --> ao
-    user -- starts --> ao
     ao -- "Starts Remediation" --> workflow
     workflow -- "update prod" --> deploy
 

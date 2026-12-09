@@ -26,10 +26,11 @@ flowchart TB
     subgraph discover["1 · Discover"]
         direction LR
         subgraph analyze["(Tekton) CVE Analysis"]
+            direction LR
             tpa["(Trusted Profile Analyzer)<br/>Vulnerability Scanning"] -- reports --> conforma["(Conforma)<br/>Policy Check"] -- "chooses CVEs" --> ai1["AI Model"] -- "recommends fix" --> script["(script)<br/>Open Issues"]
         end
-        repo[("(GitLab)<br/>App Repo")] -- SBOM --> tpa
-        script -- opens --> issue["(GitLab)<br/>CVE Issue"]
+        repo[("(GitLab)<br/>App Repo")] -- SBOM --> analyze
+        analyze -- opens --> issue["(GitLab)<br/>CVE Issue"]
     end
 
     user(["User"])

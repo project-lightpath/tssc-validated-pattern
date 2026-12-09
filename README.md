@@ -15,6 +15,88 @@ Patched CVE packages are sourced from Red Hat Lightwell
 | Java Remediated | https://packages.redhat.com/lightwell/public-lightwell-demo/java/remediated/ |
 | Java OSV Advisories | https://packages.redhat.com/api/pulp-content/public-lightwell-demo/osv/java/remediated/ |
 
+## Architecture: CVE Remediation
+
+From CVE discovery to a fix running in prod, driven by the
+**Remediate Test Promote** workflow in Automation Orchestrator.
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 600}}}%%
+flowchart TB
+    subgraph discover["1 · Discover"]
+        direction LR
+        subgraph analyze["(Tekton) CVE Analysis"]
+            direction LR
+            tpa["(Trusted Profile Analyzer)<br/>Vulnerability Scanning"] -- reports --> conforma["(Conforma)<br/>Policy Check"] -- "chooses CVEs" --> ai1["AI Model"] -- "recommends fix" --> script["(script)<br/>Open Issues"]
+        end
+        repo[("(GitLab)<br/>App Repo")] -- SBOM --> analyze
+        analyze -- opens --> issue["(GitLab)<br/>CVE Issue"]
+    end
+
+    ao["(AO)<br/>Orchestrator"]
+
+    subgraph workflow["2 · Remediate Test Promote"]
+        direction LR
+        subgraph remediate["(Tekton) Remediation"]
+            ai2["AI Model"]
+        end
+        subgraph build["(Tekton) Build"]
+            lightwell2[("Lightwell<br/>Dependencies")]
+        end
+        remediate -- opens --> mr["(GitLab)<br/>Merge Request"] -- "User merges" --> build -- image --> test["(Tekton)<br/>Test"] -- pass --> promote["(Tekton)<br/>Promote"] -- closes --> closed["(GitLab)<br/>CVE Issue"]
+    end
+
+    subgraph deploy["3 · Deploy"]
+        direction LR
+        gitops[("(GitLab)<br/>GitOps Repo")] --> argo["Argo CD"] --> prod["Prod"]
+    end
+
+    discover -- "CVE issues" --> ao
+    ao -- "Starts Remediation" --> workflow
+    workflow -- "update prod" --> deploy
+
+    classDef gitlab fill:#fde8d7,stroke:#e2711d,color:#000
+    classDef pipeline fill:#dbe9fb,stroke:#2f6fd0,color:#000
+    classDef service fill:#eeeeee,stroke:#777,color:#000
+    class repo,issue,mr,gitops,closed gitlab
+    class test,promote pipeline
+    class tpa,conforma,ai1,ai2,script,ao,argo,prod service
+    classDef lightwell fill:#f6c343,stroke:#b8860b,color:#000
+    class lightwell2 lightwell
+    style analyze fill:#dbe9fb,stroke:#2f6fd0,color:#000
+    style remediate fill:#dbe9fb,stroke:#2f6fd0,color:#000
+    style build fill:#dbe9fb,stroke:#2f6fd0,color:#000
+```
+
+### Steps
+
+**1 · Discover** (CVE Analysis pipeline)
+
+1. The CVE Analysis pipeline builds the app and sends its SBOM to
+   **Trusted Profile Analyzer**, which reports its CVEs and their fixed
+   versions, including Lightwell backports from its OSV data.
+2. **Conforma** applies policy to choose which CVEs must be fixed.
+3. The **AI Model** picks a fix for each CVE, preferring a Lightwell
+   backport when one exists.
+4. One **GitLab issue** is opened per CVE.
+
+**2 · Remediate Test Promote** (Automation Orchestrator workflow)
+
+5. The user starts the **(AO) Orchestrator** with an app and issue number, and it
+   starts remediation for that issue.
+6. **Remediation** has the AI agent patch the vulnerable dependency and
+   open a merge request. The workflow waits until the **user reviews and
+   merges** it.
+7. **Build** runs on merge, pulling the patched **Lightwell dependencies**,
+   and publishes the new image.
+8. **Test** runs functional and integration tests against that image.
+9. On success, **Promote** opens and merges a merge request against the
+   prod GitOps repo, which closes the CVE issue.
+
+**3 · Deploy**
+
+10. Argo CD deploys the new image to prod.
+
 ## Layout (field-sourced content format)
 
 This repository follows the [field-sourced-content-template](https://github.com/rhpds/field-sourced-content-template)

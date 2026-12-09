@@ -23,6 +23,8 @@ From CVE discovery to a fix running in prod, driven by the
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 600}}}%%
 flowchart TB
+    user(["User"])
+
     subgraph discover["1 · Discover"]
         direction LR
         subgraph analyze["(Tekton) CVE Analysis"]
@@ -33,10 +35,7 @@ flowchart TB
         analyze -- opens --> issue["(GitLab)<br/>CVE Issue"]
     end
 
-    subgraph start[" "]
-        direction LR
-        user(["User"]) -- starts --> ao["(AO)<br/>Orchestrator"]
-    end
+    ao["(AO)<br/>Orchestrator"]
 
     subgraph workflow["2 · Remediate Test Promote"]
         direction LR
@@ -54,8 +53,9 @@ flowchart TB
         gitops[("(GitLab)<br/>GitOps Repo")] --> argo["Argo CD"] --> prod["Prod"]
     end
 
-    discover -- "CVE issues" --> start
-    start -- "Starts Remediation" --> workflow
+    user -- starts --> ao
+    discover -- "CVE issues" --> ao
+    ao -- "Starts Remediation" --> workflow
     workflow -- "update prod" --> deploy
 
     classDef gitlab fill:#fde8d7,stroke:#e2711d,color:#000
@@ -66,7 +66,6 @@ flowchart TB
     class tpa,conforma,ai1,ai2,script,ao,argo,prod service
     classDef lightwell fill:#f6c343,stroke:#b8860b,color:#000
     class lightwell2 lightwell
-    style start fill:none,stroke:none
     style analyze fill:#dbe9fb,stroke:#2f6fd0,color:#000
     style remediate fill:#dbe9fb,stroke:#2f6fd0,color:#000
     style build fill:#dbe9fb,stroke:#2f6fd0,color:#000

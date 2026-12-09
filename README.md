@@ -23,8 +23,6 @@ From CVE discovery to a fix running in prod, driven by the
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 600}}}%%
 flowchart TB
-    user(["User"])
-
     subgraph discover["1 · Discover"]
         direction LR
         subgraph analyze["(Tekton) CVE Analysis"]
@@ -35,6 +33,7 @@ flowchart TB
         analyze -- opens --> issue["(GitLab)<br/>CVE Issue"]
     end
 
+    user(["User"])
     ao["(AO)<br/>Orchestrator"]
 
     subgraph workflow["2 · Remediate Test Promote"]
@@ -53,8 +52,8 @@ flowchart TB
         gitops[("(GitLab)<br/>GitOps Repo")] --> argo["Argo CD"] --> prod["Prod"]
     end
 
-    user -- starts --> ao
     discover -- "CVE issues" --> ao
+    user -- starts --> ao
     ao -- "Starts Remediation" --> workflow
     workflow -- "update prod" --> deploy
 

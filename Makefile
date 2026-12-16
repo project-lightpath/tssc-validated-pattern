@@ -43,6 +43,12 @@ integration-test integration-test-all:
 	 INTEGRATION_NAMESPACE="$(INTEGRATION_NAMESPACE)" \
 	 bash pipelines/tests/run.sh "$(TEST)"
 
+.PHONY: chart-test
+chart-test: ## Run the component charts' Python tests (renders with helm, no cluster)
+	@for d in components/*/tests; do \
+	  python3 -m unittest discover -s "$$d" -t "$$d" || exit 1; \
+	done
+
 ## Delete only the Kind cluster used by these integration checks.
 kind-integration-down:
 	@PATH="$(INTEGRATION_BIN_DIR):$$PATH" \

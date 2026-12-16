@@ -1,0 +1,46 @@
+---
+# Pattern metadata for the Validated Patterns catalog (sandbox tier).
+# Field reference: validatedpatterns.io / pattern-metadata-schema-reference.
+metadata_version: "1.0"
+name: tssc-validated-pattern
+pattern_version: "1.0"
+display_name: Trusted Software Supply Chain
+description: >-
+  An end-to-end secure software supply chain: GitLab-hosted CI with
+  AI-assisted remediation and test generation (Tekton + Pipelines as Code),
+  artifact signing and transparency (RHTAS), vulnerability and compliance
+  analysis (RHTPA), and human-gated promotion between dev, qa and prod
+  environments.
+repo_url: https://github.com/project-lightpath/tssc-validated-pattern
+docs_repo_url: https://github.com/project-lightpath/tssc-validated-pattern
+issues_url: https://github.com/project-lightpath/tssc-validated-pattern/issues
+docs_url: https://github.com/project-lightpath/tssc-validated-pattern#readme
+ci_url: https://github.com/project-lightpath/tssc-validated-pattern/actions
+tier: sandbox
+owners: lzspangler, tkiss28
+org: project-lightpath
+requirements:
+  hub:
+    compute:
+      platform:
+        aws:
+          replicas: 3
+          type: m5.4xlarge
+    controlPlane:
+      platform:
+        aws:
+          replicas: 3
+          type: m5.xlarge
+extra_features:
+  hypershift_support: true
+  spoke_support: false
+external_requirements:
+  cluster_sizing_note: >-
+    Classic OpenShift and hosted control plane (HCP) deployments are both
+    supported, as the pattern has no special control-plane requirements.
+    The demo needs 3 workers with 64 GiB of RAM and at least 12 vCPUs each,
+    validated at both 12 and 16 vCPUs. Memory is the binding constraint:
+    with less, a worker experiences memory pressure during the install's
+    concurrent Tekton PipelineRuns and those runs require a manual retry.
+    m5.4xlarge is named above because it is the smallest m5 size with
+    64 GiB; its 16 vCPUs exceed the minimum.

@@ -1,0 +1,624 @@
+# The cluster's apps subdomain is NOT set here: every consumer takes it from
+# global.hubClusterDomain, which the Patterns Operator injects at install
+# (= apps.<cluster-domain>). Components keep the deployer.domain key spelling
+# they share with the FSC door; only the value's source changed.
+deployer:
+  apiUrl: ''
+pipelineNamespace: tssc-app-ci
+vault:
+  deploy: true
+  image: docker.io/hashicorp/vault:1.17.3
+  namespace: vault
+  address: ''
+  tokenSecretName: vault-token
+  tokenSecretKey: token
+  kvMount: secret
+  pathPrefix: tssc-validated-pattern
+  secretStoreName: vault-cluster
+keycloak:
+  issuerUrl: ''
+  realm: backstage
+  namespace: keycloak
+  adminSecretName: keycloak-initial-admin
+odf:
+  # Standalone MCG (NooBaa S3 only, no Ceph): S3 is the demo's only ODF
+  # consumption (quay + trustify ObjectBucketClaims); every block PVC rides
+  # the cluster default StorageClass.
+  mcgStandalone: true
+  # '' lets the ODF operator pick the NooBaa DB volume's class (the cluster
+  # default, e.g. lvms-vg1 on SNO). Pin per-cluster when that is wrong.
+  noobaaDbStorageClassName: ''
+ai:
+  # Empty on purpose: the committed ai-agent-config defaults (Red Hat MaaS)
+  # stand, and `make seed-ai-key` can override them per cluster from .env.
+  # Setting them here pins the endpoint in Git and beats that override.
+  apiUrl: ''
+  # Never commit a real key; seed it with `make seed-ai-key` (.env) or let
+  # the RHDP order form inject it.
+  apiKey: ''
+  model: ''
+x-sync-policy: &tssc-sync-policy
+  automated:
+    prune: true
+    selfHeal: true
+  retry:
+    limit: 30
+    backoff:
+      duration: 5s
+      factor: 2
+      maxDuration: 2m
+  syncOptions:
+  - CreateNamespace=true
+  - RespectIgnoreDifferences=true
+  - SkipDryRunOnMissingResource=true
+clusterGroup:
+  name: prod
+  targetCluster: in-cluster
+  # Each entry gets a framework OperatorGroup scoped to itself, so the
+  # subscriptions below resolve namespaced rather than AllNamespaces.
+  # Map form, not a list: maps merge across values files.
+  # shortcut: a second OperatorGroup in one of these namespaces throws
+  # MultipleOperatorGroupsFound -- on clusters with a manual ODF install,
+  # remove that OperatorGroup before the first pattern install.
+  namespaces:
+    keycloak:
+    openshift-storage:
+  subscriptions:
+    rhbk:
+      name: rhbk-operator
+      namespace: keycloak
+      channel: stable-v26.6
+      annotations:
+        argocd.argoproj.io/sync-options: "Prune=false,Delete=false"
+    # Channel left unset: OLM uses the catalog default, which tracks the
+    # cluster's ODF window (stable-4.21 on the 4.21 catalog).
+    odf-operator:
+      name: odf-operator
+      namespace: openshift-storage
+      annotations:
+        argocd.argoproj.io/sync-options: "Prune=false,Delete=false"
+  applications:
+    vault:
+      name: vault
+      annotations:
+        argocd.argoproj.io/sync-wave: "0"
+      namespace: vault
+      path: components/vault
+      syncPolicy: *tssc-sync-policy
+      overrides:
+      - name: namespace
+        value: '{{ .Values.vault.namespace }}'
+      - name: image
+        value: '{{ .Values.vault.image }}'
+    external-secrets:
+      name: external-secrets
+      annotations:
+        argocd.argoproj.io/sync-wave: "1"
+      namespace: external-secrets-operator
+      path: components/external-secrets
+      syncPolicy: *tssc-sync-policy
+      overrides:
+      - name: namespace
+        value: external-secrets-operator
+      - name: controllerNamespace
+        value: external-secrets
+      - name: operator.name
+        value: openshift-external-secrets-operator
+      - name: operator.channel
+        value: stable-v1
+      - name: operator.source
+        value: redhat-operators
+      - name: vault.server
+        value: '{{ .Values.vault.address | default (printf "http://vault.%s.svc.cluster.local:8200" .Values.vault.namespace)
+          }}'
+      - name: vault.namespace
+        value: '{{ .Values.vault.namespace }}'
+      - name: vault.tokenSecretName
+        value: '{{ .Values.vault.tokenSecretName }}'
+      - name: vault.tokenSecretKey
+        value: '{{ .Values.vault.tokenSecretKey }}'
+      - name: vault.kvMount
+        value: '{{ .Values.vault.kvMount }}'
+      - name: vault.secretStoreName
+        value: '{{ .Values.vault.secretStoreName }}'
+    vault-secrets:
+      name: vault-secrets
+      annotations:
+        argocd.argoproj.io/sync-wave: "2"
+      namespace: vault
+      path: components/vault-secrets
+      syncPolicy: *tssc-sync-policy
+      overrides:
+      - name: vault.address
+        value: '{{ .Values.vault.address | default (printf "http://vault.%s.svc.cluster.local:8200" .Values.vault.namespace)
+          }}'
+      - name: vault.namespace
+        value: '{{ .Values.vault.namespace }}'
+      - name: vault.tokenSecretName
+        value: '{{ .Values.vault.tokenSecretName }}'
+      - name: vault.tokenSecretKey
+        value: '{{ .Values.vault.tokenSecretKey }}'
+      - name: vault.kvMount
+        value: '{{ .Values.vault.kvMount }}'
+      - name: vault.pathPrefix
+        value: '{{ .Values.vault.pathPrefix }}'
+      - name: ai.apiKey
+        value: '{{ .Values.ai.apiKey }}'
+    pipelines:
+      name: pipelines
+      annotations:
+        argocd.argoproj.io/sync-wave: "3"
+      namespace: openshift-operators
+      path: components/pipelines
+      syncPolicy: *tssc-sync-policy
+      overrides:
+      - name: argocd.namespace
+        value: '{{ .Values.global.vpArgoNamespace }}'
+      - name: deployer.domain
+        value: '{{ .Values.global.hubClusterDomain }}'
+      - name: deployer.apiUrl
+        value: '{{ .Values.deployer.apiUrl }}'
+      - name: pipelineNamespace
+        value: '{{ .Values.pipelineNamespace }}'
+      - name: clusterDefaults.enabled
+        value: 'true'
+      - name: ai.model
+        value: '{{ .Values.ai.model }}'
+      - name: ai.apiUrl
+        value: '{{ .Values.ai.apiUrl }}'
+      - name: tpa.url
+        value: '{{ printf "https://server-trusted-profile-analyzer.%s" .Values.global.hubClusterDomain }}'
+      - name: oidc.issuerUrl
+        value: '{{ .Values.keycloak.issuerUrl | default (printf "https://sso.%s/realms/%s" .Values.global.hubClusterDomain
+          .Values.keycloak.realm) }}'
+      - name: vault.kvMount
+        value: '{{ .Values.vault.kvMount }}'
+      - name: vault.pathPrefix
+        value: '{{ .Values.vault.pathPrefix }}'
+      - name: vault.secretStoreName
+        value: '{{ .Values.vault.secretStoreName }}'
+    tekton-config:
+      name: tekton-config
+      annotations:
+        argocd.argoproj.io/sync-wave: "4"
+      namespace: tssc-app-ci
+      path: pipelines/config
+      kustomize: true
+      syncPolicy: *tssc-sync-policy
+      ignoreDifferences:
+      - kind: ConfigMap
+        name: ai-agent-config
+        jsonPointers:
+        - /data/AI_MODEL
+        - /data/AI_BASE_URL
+    tekton-tasks:
+      name: tekton-tasks
+      annotations:
+        argocd.argoproj.io/sync-wave: "4"
+      namespace: tssc-app-ci
+      path: pipelines/tasks
+      kustomize: true
+      syncPolicy: *tssc-sync-policy
+    keycloak:
+      name: keycloak
+      annotations:
+        argocd.argoproj.io/sync-wave: "4"
+      namespace: keycloak
+      # Packaged on charts.validatedpatterns.io (the framework's default
+      # multiSourceRepoUrl), pinned to an exact version.
+      chart: rhbk
+      chartVersion: 0.1.0
+      syncPolicy: *tssc-sync-policy
+      overrides:
+      # The RHBK operator generates the keycloak-initial-admin secret
+      # itself; the chart's adminUser ExternalSecret collides with it
+      # (409) and the keycloak-clients job expects the operator-generated
+      # one anyway.
+      - name: keycloak.adminUser.enabled
+        value: 'false'
+      # sso.<domain> must match the issuerUrl default every consumer
+      # derives (https://sso.<domain>), not the chart's own
+      # keycloak.<localClusterDomain> default.
+      - name: keycloak.ingress.hostname
+        value: '{{ printf "sso.%s" .Values.global.hubClusterDomain }}'
+      - name: keycloak.postgresqlDb.passwordVaultKey
+        value: '{{ printf "%s/keycloak-db-password" .Values.vault.pathPrefix }}'
+      # Apply the DB ExternalSecret before PostgreSQL so an ESO webhook
+      # failure triggers a sync retry instead of a wait on the StatefulSet.
+      - name: 'externalSecrets.postgresqlDb.metadata.annotations.argocd\.argoproj\.io/sync-wave'
+        value: '-1'
+        forceString: true
+      - name: global.secretStore.kind
+        value: ClusterSecretStore
+      - name: global.secretStore.name
+        value: '{{ .Values.vault.secretStoreName }}'
+    odf:
+      name: odf
+      annotations:
+        argocd.argoproj.io/sync-wave: "4"
+      namespace: openshift-storage
+      # Fork of the ODF chart (one commit over upstream v0.3.5) adding
+      # odf.mcgStandalone; points here until the upstream PR merges, then
+      # switch back to the published chart + chartVersion.
+      repoURL: https://github.com/tkiss28/openshift-data-foundations-chart
+      targetRevision: 0a2d14a0b862ffad75396268648ac096316e30bf
+      path: .
+      syncPolicy: *tssc-sync-policy
+      overrides:
+      - name: odf.mcgStandalone
+        value: '{{ .Values.odf.mcgStandalone }}'
+      # '' leaves the NooBaa DB volume's class to the ODF operator; Argo
+      # drops empty-string helm parameters unless forceString is set.
+      - name: odf.noobaaDbStorageClassName
+        value: '{{ .Values.odf.noobaaDbStorageClassName }}'
+        forceString: true
+    tekton-pipelines:
+      name: tekton-pipelines
+      annotations:
+        argocd.argoproj.io/sync-wave: "5"
+      namespace: tssc-app-ci
+      path: pipelines/pipelines
+      kustomize: true
+      syncPolicy: *tssc-sync-policy
+      ignoreDifferences:
+      - group: tekton.dev
+        kind: Pipeline
+        jqPathExpressions:
+        - .spec.params[] | select(.name == "gitops-url" or .name == "git-host") | .default
+    tekton-triggers:
+      name: tekton-triggers
+      annotations:
+        argocd.argoproj.io/sync-wave: "5"
+      namespace: tssc-app-ci
+      path: pipelines/triggers
+      kustomize: true
+      syncPolicy: *tssc-sync-policy
+    keycloak-clients:
+      name: keycloak-clients
+      annotations:
+        argocd.argoproj.io/sync-wave: "5"
+      namespace: keycloak
+      path: components/keycloak-clients
+      syncPolicy: *tssc-sync-policy
+      overrides:
+      - name: global.cluster.subdomain
+        value: '{{ .Values.global.hubClusterDomain }}'
+      - name: namespace
+        value: '{{ .Values.keycloak.namespace }}'
+      - name: keycloakUrl
+        value: '{{ .Values.keycloak.issuerUrl | replace (printf "/realms/%s" .Values.keycloak.realm) ""
+          | default (printf "https://sso.%s" .Values.global.hubClusterDomain) }}'
+      - name: realm
+        value: '{{ .Values.keycloak.realm }}'
+      - name: tlsVerify
+        value: 'false'
+      - name: adminSecret.name
+        value: '{{ .Values.keycloak.adminSecretName }}'
+      - name: vault.kvMount
+        value: '{{ .Values.vault.kvMount }}'
+      - name: vault.pathPrefix
+        value: '{{ .Values.vault.pathPrefix }}'
+      - name: vault.secretStoreName
+        value: '{{ .Values.vault.secretStoreName }}'
+    artifactory:
+      name: artifactory
+      annotations:
+        argocd.argoproj.io/sync-wave: "6"
+      namespace: artifactory
+      path: components/artifactory
+      syncPolicy: *tssc-sync-policy
+      overrides:
+      - name: vault.kvMount
+        value: '{{ .Values.vault.kvMount }}'
+      - name: vault.pathPrefix
+        value: '{{ .Values.vault.pathPrefix }}'
+      - name: vault.secretStoreName
+        value: '{{ .Values.vault.secretStoreName }}'
+      - name: pipelineNamespace
+        value: '{{ .Values.pipelineNamespace }}'
+    # The clustergroup chart has no helm.releaseName passthrough, so the Helm
+    # release name is the app name, artifactory-chart, and the JFrog chart
+    # names its resources after it. fullnameOverride below pins them back to
+    # the names the shared artifactory component expects (same set as the
+    # bootstrap door, which pins releaseName instead). Upstream PR candidate.
+    artifactory-chart:
+      name: artifactory-chart
+      annotations:
+        argocd.argoproj.io/sync-wave: "7"
+      namespace: artifactory
+      repoURL: https://charts.jfrog.io
+      targetRevision: 107.161.26
+      chart: artifactory-oss
+      ignoreDifferences:
+      - group: apps
+        kind: StatefulSet
+        name: artifactory
+        jsonPointers:
+        - /spec/template/metadata/annotations/checksum~1artifactory-unified-secret
+        - /spec/volumeClaimTemplates
+        - /spec/podManagementPolicy
+        - /spec/revisionHistoryLimit
+        - /spec/persistentVolumeClaimRetentionPolicy
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+        - CreateNamespace=true
+        - ServerSideApply=true
+      overrides:
+      - name: global.compatibility.openshift.adaptSecurityContext
+        value: disabled
+      # The bundled postgres is deliberately NOT renamed: the chart hardcodes
+      # jdbc://<release>-postgresql in files/system.yaml, which ignores a
+      # postgresql fullnameOverride, so renaming it breaks the DB connection.
+      - name: artifactory.fullnameOverride
+        value: artifactory
+      - name: artifactory.nginx.enabled
+        value: 'false'
+      - name: artifactory.postgresql.auth.username
+        value: artifactory
+      - name: artifactory.postgresql.auth.database
+        value: artifactory
+      - name: artifactory.postgresql.auth.existingSecret
+        value: artifactory-postgresql
+      # artifactory-postgresql is the SA the shared artifactory-scc grant
+      # (components/artifactory/templates/scc.yaml) covers.
+      - name: artifactory.postgresql.serviceAccount.create
+        value: 'true'
+      - name: artifactory.postgresql.serviceAccount.name
+        value: artifactory-postgresql
+      - name: artifactory.database.secrets.password.name
+        value: artifactory-postgresql
+      - name: artifactory.database.secrets.password.key
+        value: password
+      - name: artifactory.serviceAccount.create
+        value: 'true'
+      - name: artifactory.serviceAccount.name
+        value: artifactory
+      - name: artifactory.artifactory.masterKeySecretName
+        value: artifactory-keys
+      - name: artifactory.artifactory.joinKeySecretName
+        value: artifactory-keys
+      - name: artifactory.artifactory.admin.secret
+        value: artifactory-admin
+      - name: artifactory.artifactory.admin.dataKey
+        value: password
+      - name: artifactory.artifactory.configMapName
+        value: artifactory-repo-bootstrap
+      - name: artifactory.artifactory.copyOnEveryStartup[0].source
+        value: /artifactory_bootstrap/artifactory.repository.config.import.json
+      - name: artifactory.artifactory.copyOnEveryStartup[0].target
+        value: etc/artifactory/
+      - name: artifactory.artifactory.persistence.enabled
+        value: 'true'
+      - name: artifactory.artifactory.persistence.size
+        value: 20Gi
+    gitlab:
+      name: gitlab
+      annotations:
+        argocd.argoproj.io/sync-wave: "8"
+      namespace: gitlab
+      path: components/gitlab
+      syncPolicy: *tssc-sync-policy
+      overrides:
+      - name: cluster.subdomain
+        value: '{{ .Values.global.hubClusterDomain }}'
+      - name: gitops.repoUrl
+        value: '{{ .Values.global.repoURL }}'
+      - name: gitops.revision
+        value: '{{ .Values.global.targetRevision }}'
+      - name: gitlab.rootPasswordSecret
+        value: tssc-gitlab-root-password
+      - name: pipeline.namespace
+        value: '{{ .Values.pipelineNamespace }}'
+      - name: pac.enabled
+        value: 'true'
+      - name: pac.pipelineRuns
+        value: 'true'
+      - name: pac.issueCommands
+        value: 'true'
+      - name: vault.kvMount
+        value: '{{ .Values.vault.kvMount }}'
+      - name: vault.pathPrefix
+        value: '{{ .Values.vault.pathPrefix }}'
+      - name: vault.secretStoreName
+        value: '{{ .Values.vault.secretStoreName }}'
+      - name: tls.caConfigMap
+        value: ''
+    quay:
+      name: quay
+      annotations:
+        argocd.argoproj.io/sync-wave: "10"
+      namespace: quay-registry
+      path: components/quay
+      syncPolicy: *tssc-sync-policy
+      overrides:
+      - name: global.cluster.subdomain
+        value: '{{ .Values.global.hubClusterDomain }}'
+      - name: quay-registry.quay.adminPasswordSecret
+        value: tssc-quay-admin
+      - name: quay-registry.quay.organizations[0]
+        value: tssc
+      - name: quay-registry.quay.component.objectstorage.managed
+        value: 'true'
+      - name: quay-registry.quay.pipeline.enabled
+        value: 'true'
+      - name: quay-registry.quay.pipeline.namespace
+        value: '{{ .Values.pipelineNamespace }}'
+      - name: quay-registry.quay.pipeline.organization
+        value: tssc
+      - name: quay-registry.quay.pipeline.robotName
+        value: remediation
+      - name: quay-registry.quay.pipeline.secretName
+        value: quay-push
+      - name: quay-registry.noobaa.enabled
+        value: 'true'
+      - name: quay-registry.noobaa.namespace
+        value: openshift-storage
+      - name: quay-registry.vault.kvMount
+        value: '{{ .Values.vault.kvMount }}'
+      - name: quay-registry.vault.pathPrefix
+        value: '{{ .Values.vault.pathPrefix }}'
+      - name: quay-registry.vault.secretStoreName
+        value: '{{ .Values.vault.secretStoreName }}'
+    rhtas:
+      name: rhtas
+      annotations:
+        argocd.argoproj.io/sync-wave: "10"
+      namespace: trusted-artifact-signer
+      path: components/rhtas
+      syncPolicy: *tssc-sync-policy
+      ignoreDifferences:
+      - group: rhtas.redhat.com
+        kind: Securesign
+        name: securesign
+        namespace: trusted-artifact-signer
+        jsonPointers:
+        - /spec/ctlog
+        - /spec/fulcio/replicas
+        - /spec/rekor/maxRequestBodySize
+        - /spec/rekor/monitoring/tlog
+        - /spec/rekor/monitoring/tuf
+        - /spec/rekor/replicas
+        - /spec/rekor/searchIndex/tls
+        - /spec/trillian/database/provider
+        - /spec/trillian/database/tls
+        - /spec/trillian/database/uri
+        - /spec/trillian/maxRecvMessageSize
+        - /spec/trillian/server
+        - /spec/trillian/signer
+        - /spec/tsa/maxRequestBodySize
+        - /spec/tsa/replicas
+        - /spec/tuf/replicas
+      overrides:
+      - name: global.cluster.subdomain
+        value: '{{ .Values.global.hubClusterDomain }}'
+      - name: trusted-artifact-signer.namespace
+        value: trusted-artifact-signer
+      - name: trusted-artifact-signer.realm
+        value: '{{ .Values.keycloak.realm }}'
+    rhtpa-prerequisites:
+      name: rhtpa-prerequisites
+      annotations:
+        argocd.argoproj.io/sync-wave: "10"
+      namespace: trusted-profile-analyzer
+      path: components/rhtpa-prerequisites
+      syncPolicy: *tssc-sync-policy
+      overrides:
+      - name: global.cluster.subdomain
+        value: '{{ .Values.global.hubClusterDomain }}'
+      - name: storage.type
+        value: s3
+      - name: storage.bucketName
+        value: trustify
+      - name: oidc.issuerUrl
+        value: '{{ .Values.keycloak.issuerUrl | default (printf "https://sso.%s/realms/%s" .Values.global.hubClusterDomain
+          .Values.keycloak.realm) }}'
+      - name: oidc.caConfigMap
+        value: ''
+      - name: vault.kvMount
+        value: '{{ .Values.vault.kvMount }}'
+      - name: vault.pathPrefix
+        value: '{{ .Values.vault.pathPrefix }}'
+      - name: vault.secretStoreName
+        value: '{{ .Values.vault.secretStoreName }}'
+    orchestrator:
+      name: orchestrator
+      annotations:
+        argocd.argoproj.io/sync-wave: "10"
+      namespace: automation-orchestrator-operator-system
+      path: components/orchestrator
+      syncPolicy: *tssc-sync-policy
+      overrides:
+      - name: domain
+        value: '{{ .Values.global.hubClusterDomain }}'
+      - name: namespace
+        value: automation-orchestrator-operator-system
+      - name: dbPasswordSecret
+        value: tssc-orchestrator-db
+      - name: pipelineNamespace
+        value: '{{ .Values.pipelineNamespace }}'
+      - name: gitlab.namespace
+        value: gitlab
+      - name: gitops.repoUrl
+        value: '{{ .Values.global.repoURL }}'
+      - name: gitops.revision
+        value: '{{ .Values.global.targetRevision }}'
+      - name: vault.kvMount
+        value: '{{ .Values.vault.kvMount }}'
+      - name: vault.pathPrefix
+        value: '{{ .Values.vault.pathPrefix }}'
+      - name: vault.secretStoreName
+        value: '{{ .Values.vault.secretStoreName }}'
+    rhtpa-operator:
+      name: rhtpa-operator
+      annotations:
+        argocd.argoproj.io/sync-wave: "15"
+      namespace: trusted-profile-analyzer
+      path: components/rhtpa-operator
+      syncPolicy: *tssc-sync-policy
+      overrides:
+      - name: domain
+        value: '{{ .Values.global.hubClusterDomain }}'
+      - name: namespace
+        value: trusted-profile-analyzer
+      - name: createOperatorGroup
+        value: 'true'
+      - name: subscription.channel
+        value: stable-v3
+      - name: trustedProfileAnalyzer.routeTimeout
+        value: 300s
+      - name: trustedProfileAnalyzer.storage.type
+        value: s3
+      - name: trustedProfileAnalyzer.storage.bucket
+        value: trustify
+      - name: trustedProfileAnalyzer.storage.regionEndpoint
+        value: '{{ printf "https://s3-openshift-storage.%s:443" .Values.global.hubClusterDomain }}'
+      - name: trustedProfileAnalyzer.oidc.issuerUrl
+        value: '{{ .Values.keycloak.issuerUrl | default (printf "https://sso.%s/realms/%s" .Values.global.hubClusterDomain
+          .Values.keycloak.realm) }}'
+    ops:
+      name: ops
+      annotations:
+        argocd.argoproj.io/sync-wave: "16"
+      namespace: tssc-app-ci
+      path: components/ops
+      syncPolicy: *tssc-sync-policy
+      overrides:
+      - name: pipelineNamespace
+        value: '{{ .Values.pipelineNamespace }}'
+      - name: agentImage
+        value: quay.io/sscdemo/ai-agent-maven-aider:v1.0.1
+      - name: tpa.url
+        value: '{{ printf "https://server-trusted-profile-analyzer.%s" .Values.global.hubClusterDomain }}'
+      - name: oidc.issuerUrl
+        value: '{{ .Values.keycloak.issuerUrl | default (printf "https://sso.%s/realms/%s" .Values.global.hubClusterDomain
+          .Values.keycloak.realm) }}'
+      - name: tls.caConfigMap
+        value: ''
+      - name: vault.kvMount
+        value: '{{ .Values.vault.kvMount }}'
+      - name: vault.pathPrefix
+        value: '{{ .Values.vault.pathPrefix }}'
+      - name: vault.secretStoreName
+        value: '{{ .Values.vault.secretStoreName }}'
+    # The demo applications' dev/qa/prod environments -- the consumer end of
+    # the CD chain. An in-repo chart rather than six entries here, because
+    # their repoURL points at the pattern's OWN in-cluster GitLab
+    # (gitlab-<ns>.<cluster apps domain>) and clustergroup emits an entry's
+    # repoURL verbatim, without tpl. The chart derives the host from the
+    # domain the Patterns Operator injects, so this is correct on any cluster.
+    app-environments:
+      name: app-environments
+      annotations:
+        argocd.argoproj.io/sync-wave: "16"
+      path: components/app-environments
+      syncPolicy: *tssc-sync-policy
+      # Rendered as --set domain=<global.hubClusterDomain> (= apps.<cluster>),
+      # injected by the Patterns Operator at install time.
+      extraHubClusterDomainFields:
+      - domain
+      overrides:
+      - name: argocdNamespace
+        value: '{{ .Values.global.vpArgoNamespace }}'

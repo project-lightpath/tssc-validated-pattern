@@ -62,7 +62,14 @@ data:
         sys.exit("ERROR: artifactory-admin password is not in bootstrap.creds format")
     password = raw[len(prefix):]
 
-    af = "http://artifactory.%s.svc.cluster.local:8082/artifactory" % NS
+    # The JFrog chart names its Service after the Helm release, which each
+    # door pins to "artifactory" its own way (releaseName vs fullnameOverride).
+    # Discover it by label so a door that forgets the pin still works.
+    code, svcs = call("/api/v1/namespaces/%s/services?labelSelector=component%%3Dartifactory" % NS)
+    if code != 200 or not svcs.get("items"):
+        sys.exit("ERROR: artifactory Service not found (labelSelector=component=artifactory, code %s)" % code)
+    svc_name = svcs["items"][0]["metadata"]["name"]
+    af = "http://%s.%s.svc.cluster.local:8082/artifactory" % (svc_name, NS)
     settings = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">\n'
@@ -140,6 +147,12 @@ rules:
     resources: ["secrets"]
     resourceNames: ["artifactory-admin"]
     verbs: ["get"]
+  # Service discovery by label: the Service name differs between install
+  # doors, so the sync Job lists Services with labelSelector
+  # component=artifactory instead of hardcoding it.
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

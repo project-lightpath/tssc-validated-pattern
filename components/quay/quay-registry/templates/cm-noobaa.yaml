@@ -50,6 +50,7 @@ data:
           delay: 10
 
         - name: Increase BackingStore agent pod resources
+          when: r_backingstore.resources[0].spec.type == 'pv-pool'
           kubernetes.core.k8s:
             api_version: noobaa.io/v1alpha1
             kind: BackingStore

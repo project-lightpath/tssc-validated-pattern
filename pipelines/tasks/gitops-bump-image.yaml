@@ -221,6 +221,16 @@ spec:
         git config user.name  "TSSC GitOps Bot"
 
         BRANCH="gitops/${ENVIRONMENT}-image-${IMAGE_TAG}"
+        # Two promoters can race on the same bump (CI's finally task and the
+        # smoke's promote-dev both promote dev). If the branch is already on
+        # the remote, the other run owns this promotion -- a no-op, not a
+        # failure, and not a non-fast-forward push.
+        if git ls-remote --heads "${AUTH_URL}" "${BRANCH}" | grep -q .; then
+          echo "${BRANCH} already on the remote; another promoter already opened this promotion."
+          printf '' > "$(results.MR_URL.path)"
+          printf '0' > "$(results.MERGED.path)"
+          exit 0
+        fi
         git checkout -q -b "${BRANCH}"
         git add "${VALUES_PATH}"
         git commit -q -m "Promote ${ENVIRONMENT}: image tag ${OLD_TAG} -> ${IMAGE_TAG}"

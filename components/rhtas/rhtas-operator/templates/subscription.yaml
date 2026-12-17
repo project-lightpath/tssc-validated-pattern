@@ -6,6 +6,7 @@ metadata:
   namespace: {{ .Values.namespace }}
   annotations:
     {{- include "rhtas-operator.argocd-syncwave" . | nindent 4 }}
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
 spec:
   channel: {{ .Values.subscription.channel }}
   installPlanApproval: {{ .Values.subscription.installPlanApproval }}

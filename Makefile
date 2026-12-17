@@ -1,3 +1,4 @@
+include Makefile-common
 # Kind, kubectl, Kubernetes node image, and Tekton versions used by the local
 # and GitHub Actions integration-test bootstrap.
 KIND_VERSION ?= v0.33.0
@@ -48,6 +49,36 @@ chart-test: ## Run the component charts' Python tests (renders with helm, no clu
 	@for d in components/*/tests; do \
 	  python3 -m unittest discover -s "$$d" -t "$$d" || exit 1; \
 	done
+
+# The AI key is the one credential the vault-secrets Job never generates, so
+# unless it is already in Vault (or injected by the RHDP deployer on the FSC
+# door) it is seeded here, deliberately by hand.
+VAULT_NAMESPACE ?= vault
+VAULT_PATH_PREFIX ?= tssc-validated-pattern
+PIPELINE_NAMESPACE ?= tssc-app-ci
+
+# AI_BASE_URL / AI_MODEL override the committed ai-agent-config defaults. The
+# patch survives selfHeal (tekton-config ignores those two keys) as long as
+# ai.apiUrl / ai.model stay empty in the variant values.
+.PHONY: seed-ai-key
+seed-ai-key: ## Seed AI_API_KEY, and optionally AI_BASE_URL / AI_MODEL (environment or gitignored .env)
+	@if [ -f .env ]; then . ./.env; fi; \
+	test -n "$$AI_API_KEY" || { echo "ERROR: AI_API_KEY not set — export it or put it in a gitignored .env (see .env.example)"; exit 1; }; \
+	VPOD=$$(oc get pod -n $(VAULT_NAMESPACE) -l app.kubernetes.io/name=vault -o name | head -1 | cut -d/ -f2); \
+	test -n "$$VPOD" || { echo "ERROR: no Vault pod found in ns $(VAULT_NAMESPACE)"; exit 1; }; \
+	TOKEN=$$(oc get secret -n $(VAULT_NAMESPACE) vault-token -o jsonpath='{.data.token}' | base64 -d); \
+	printf '%s' "$$AI_API_KEY" | oc exec -i -n $(VAULT_NAMESPACE) $$VPOD -- \
+	  env VAULT_TOKEN="$$TOKEN" vault kv put secret/$(VAULT_PATH_PREFIX)/ai-api-key api-key=- >/dev/null; \
+	oc annotate externalsecret -n $(PIPELINE_NAMESPACE) ai-agent-secret reconcile.external-secrets.io/force-sync=$$(date +%s) --overwrite >/dev/null 2>&1 || true; \
+	echo "seeded ai-api-key in Vault; ai-agent-secret refresh triggered (ESO picks it up within a minute or two)"; \
+	if [ -n "$$AI_BASE_URL" ] || [ -n "$$AI_MODEL" ]; then \
+	  [ -z "$$AI_BASE_URL" ] || oc patch configmap ai-agent-config -n $(PIPELINE_NAMESPACE) --type merge \
+	    -p "{\"data\":{\"AI_BASE_URL\":\"$$AI_BASE_URL\"}}" >/dev/null || exit 1; \
+	  [ -z "$$AI_MODEL" ] || oc patch configmap ai-agent-config -n $(PIPELINE_NAMESPACE) --type merge \
+	    -p "{\"data\":{\"AI_MODEL\":\"$$AI_MODEL\"}}" >/dev/null || exit 1; \
+	  echo "patched ai-agent-config: $${AI_BASE_URL:+AI_BASE_URL=$$AI_BASE_URL }$${AI_MODEL:+AI_MODEL=$$AI_MODEL}"; \
+	  echo "only TaskRuns started from now on pick this up"; \
+	fi
 
 ## Delete only the Kind cluster used by these integration checks.
 kind-integration-down:

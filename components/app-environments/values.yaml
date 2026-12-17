@@ -1,0 +1,56 @@
+---
+# The demo applications' dev/qa/prod environments, for the Validated
+# Patterns door. The FSC door renders the same Applications from
+# bootstrap/templates/app-environments.yaml and its own list in
+# bootstrap/values.yaml -- change both together.
+
+# The cluster's apps subdomain, e.g. apps.<cluster>.<base-domain>. No default
+# is possible; the clustergroup door passes the operator-injected
+# global.hubClusterDomain, the FSC door its deployer.domain.
+domain: ''
+# Namespace of the pattern's own GitLab; the host is gitlab-<ns>.<domain>.
+gitlabNamespace: gitlab
+# The Argo instance these Applications are created in (vp-gitops under the
+# Validated Patterns door, openshift-gitops under the FSC door).
+argocdNamespace: openshift-gitops
+argocdProject: default
+syncWave: "16"
+
+global:
+  pattern: tssc-validated-pattern
+
+# One entry per demo application; `name` prefixes its per-environment
+# Application names (spring-boot-example-dev, ...). Must stay in sync with
+# the seeding list in components/gitlab/values.yaml, which creates these
+# repositories.
+apps:
+  - name: spring-boot-example
+    gitGroup: development
+    gitopsRepo: spring-boot-example-gitops
+    revision: main
+    chartPath: app/spring-boot-example
+    environments:
+      - name: dev
+        namespace: spring-boot-example-dev
+        valuesFile: environments/dev/values.yaml
+      - name: qa
+        namespace: spring-boot-example-qa
+        valuesFile: environments/qa/values.yaml
+      - name: prod
+        namespace: spring-boot-example-prod
+        valuesFile: environments/prod/values.yaml
+  - name: lightwell-java-demo
+    gitGroup: development
+    gitopsRepo: lightwell-java-demo-app-gitops
+    revision: main
+    chartPath: app/lightwell-java-demo
+    environments:
+      - name: dev
+        namespace: lightwell-java-demo-dev
+        valuesFile: environments/dev/values.yaml
+      - name: qa
+        namespace: lightwell-java-demo-qa
+        valuesFile: environments/qa/values.yaml
+      - name: prod
+        namespace: lightwell-java-demo-prod
+        valuesFile: environments/prod/values.yaml

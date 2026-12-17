@@ -1,5 +1,11 @@
 # Cluster Helpers
 
+> **Legacy, and not part of either install path.** Neither the
+> [Validated Pattern](../README.md) nor the
+> [FSC install](../bootstrap/README.md) calls anything in this directory. The
+> scripts predate both and are kept only because the preflight check is still
+> useful by hand. Everything below describes them on their own terms.
+
 Adapted from `ssc-demo-fp` commits `17b758e` and `7712272` for optional legacy
 demo deployment helpers. The current RHDP field-sourced deployment is documented
 in [`RUNBOOK.md`](../RUNBOOK.md) and remains owned by its `bootstrap/`

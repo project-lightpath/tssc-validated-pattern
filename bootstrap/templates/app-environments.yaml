@@ -5,20 +5,10 @@
 {{- end }}
 {{- $gitlabHost := printf "gitlab-%s.%s" .Values.components.gitlab.namespace .Values.deployer.domain }}
 {{- range $env := $ae.environments }}
-# -----------------------------------------------------------------------------
-# The {{ $env.name }} environment of the example application. Tracks the
-# gitops repository the GitLab seeding job imports; a promotion merged there
-# (an MR bumping image.tag in {{ $env.valuesFile }}) rolls this deployment.
-#
-# Wave 16, after everything else, on purpose: the Application's health
-# includes the Deployment pulling its image, and on a fresh cluster the
-# imported values file's initial tag does not exist in Quay until the first
-# ci-build-publish run promotes a real one. Expect ImagePullBackOff here
-# until promotions land -- that is the demo working as designed. The
-# install-time smoke (the seeding job's demo-smoke PipelineRun, see
-# pipelines/pipelines/demo-smoke.yaml) lands those first promotions for
-# every environment, so the board goes green shortly after install.
-# -----------------------------------------------------------------------------
+# The {{ $env.name }} environment of the example application. The Validated
+# Patterns door renders the same Application from
+# components/app-environments; keep the two lists in step, and see that
+# chart's template for why these come last.
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: Application
@@ -44,11 +34,7 @@ spec:
 {{- $lw := .Values.components.appEnvironments.lightwellEnvironments }}
 {{- $gitlabHost := printf "gitlab-%s.%s" .Values.components.gitlab.namespace .Values.deployer.domain }}
 {{- range $env := $lw.environments }}
-# -----------------------------------------------------------------------------
 # The {{ $env.name }} environment of the Lightwell Java demo application.
-# Same pattern as spring-boot-example: tracks the lightwell-java-demo-app-gitops
-# repository the GitLab seeding job creates from apps/lightwell-java-demo/gitops.
-# -----------------------------------------------------------------------------
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: Application

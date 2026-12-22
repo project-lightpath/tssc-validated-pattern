@@ -5,6 +5,13 @@ The `tssc-bump-maven` case uses a test Pipeline to create a small Maven project,
 run the repository Task, and check that the dependency version changes from
 `3.14.0` to `3.15.0`.
 
+The `tssc-pr-create` task has NO case here: its Task definition lives in the
+[tssc-tasks chart](https://github.com/project-lightpath/cli-tools/tree/main/chart/tssc-tasks)
+in the cli-tools repository, which this checkout does not contain, so the
+runner cannot apply it. It is covered by the cli-tools Go tests and exercised
+end to end against the demo GitLab by a `/remediate-bump` run of
+`cve-remediation-bump` (see FLPATH-5196).
+
 ## Run against Kind
 
 Requirements are a working Docker or Podman runtime, `make`, and network access

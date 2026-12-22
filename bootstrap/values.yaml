@@ -34,6 +34,12 @@ gitops:
   # The Tekton Tasks and config are NOT under components/ -- they live at the
   # repo root under pipelines/, where pipelines/README.md documents them.
   tektonPath: pipelines
+  # The tssc-tasks chart (the tssc CLI's Task wrappers, e.g. tssc-pr-create)
+  # is consumed from the cli-tools repository, where it lives next to the CLI
+  # it wraps and its digest-pinned image. Pin a tag or commit for a
+  # reproducible install.
+  cliToolsRepoURL: https://github.com/project-lightpath/cli-tools.git
+  cliToolsRevision: main
 
 argocd:
   namespace: openshift-gitops

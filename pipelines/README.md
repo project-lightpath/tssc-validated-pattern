@@ -46,18 +46,25 @@ The split is deliberate:
 
 ## How it's wired in
 
-Four Argo CD Applications (rendered by the `bootstrap` chart) point at
-subdirectories of this directory:
+Five Argo CD Applications (rendered by the `bootstrap` chart) install the
+Tekton layer — four point at subdirectories of this directory, one consumes
+the tssc-tasks chart from cli-tools:
 
 | Application | Wave | Source path | What it applies |
 |---|---|---|---|
 | `tekton-tasks` | 4 | `pipelines/tasks` | Task definitions |
 | `tekton-config` | 4 | `pipelines/config` | `ai-agent-config` + agent-skill ConfigMaps |
+| `tssc-tasks` | 4 | `chart/tssc-tasks` in [cli-tools](https://github.com/project-lightpath/cli-tools) | The tssc CLI's Task wrappers (`tssc-pr-create`) |
 | `tekton-pipelines` | 5 | `pipelines/pipelines` | Pipeline definitions |
 | `tekton-triggers` | 5 | `pipelines/triggers` | The issue-comment EventListener |
 
-Each uses `directory: recurse: false` — Argo reads the directory as a
-flat list of YAML files and applies each one directly.
+Each of the four directory Applications uses `directory: recurse: false` —
+Argo reads the directory as a flat list of YAML files and applies each one
+directly. The exception is `tssc-tasks`: it is a Helm chart consumed from
+the cli-tools repository, because the Tasks it installs are thin wrappers
+around the tested `tssc` CLI that lives there, and a CLI change that adds
+a flag ships its Task wrapper in the same commit. The chart's values
+digest-pin the CLI image the tasks run.
 
 At runtime, a PipelineRun (started by PaC, the EventListener, `tkn`, or
 another pipeline's `finally` task) resolves its Pipeline's `taskRef`

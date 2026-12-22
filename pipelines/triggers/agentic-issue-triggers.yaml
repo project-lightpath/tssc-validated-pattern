@@ -244,6 +244,14 @@ spec:
             value: $(tt.params.JUSTIFICATION)
           - name: issue-iid
             value: $(tt.params.issue-iid)
+          # The trigger always fires from the GitLab demo forge, whose API is
+          # the instance root of the git host (the CLI appends /api/v4), so
+          # the template computes it from git-host instead of adding a cel
+          # overlay. cve-remediation-bump's tssc-pr-create step needs it;
+          # agentic-cve-remediation declares the param unused (its open-pr
+          # task takes git-host directly) because this template is shared.
+          - name: api-url
+            value: https://$(tt.params.git-host)
         workspaces:
           - name: workspace
             volumeClaimTemplate:

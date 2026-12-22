@@ -1,0 +1,50 @@
+{{- if .Values.components.tekton.enabled }}
+{{- $tk := .Values.components.tekton }}
+{{- $ns := .Values.pipelineNamespace }}
+# -----------------------------------------------------------------------------
+# The tssc-tasks Helm chart, consumed from the cli-tools repository -- the
+# ONLY piece of the Tekton layer that is not plain YAML from this repo. It
+# wraps the tested tssc CLI (github.com/project-lightpath/cli-tools) in thin
+# Task definitions: today tssc-pr-create, which the cve-remediation-bump
+# Pipeline uses to open the remediation PR in place of the demo-era open-pr
+# script task.
+#
+# Unlike the other Tekton Applications, this one renders a chart because the
+# Tasks live next to the CLI they wrap: the image is digest-pinned by the
+# chart's values, and a CLI change that adds a flag ships its Task wrapper
+# in the same commit. Pin gitops.cliToolsRevision (a tag or commit) to make
+# the consumption reproducible.
+#
+# The tokenSecretName value names the Secret the tasks read forge tokens
+# from. The GitLab seeding job writes it into the pipeline namespace
+# (scm-auth-secret, scm-auth-lightwell-secret); the cve-remediation-bump
+# Pipeline overrides it per run for multi-repository clusters.
+# -----------------------------------------------------------------------------
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+{{ include "bootstrap.metadata" (dict "name" "tssc-tasks" "namespace" .Values.argocd.namespace "syncWave" $tk.syncWaves.tasks "root" .) }}
+spec:
+  project: {{ .Values.argocd.project }}
+  source:
+    repoURL: {{ .Values.gitops.cliToolsRepoURL }}
+    targetRevision: {{ .Values.gitops.cliToolsRevision }}
+    path: chart/tssc-tasks
+    helm:
+      valuesObject:
+        tokenSecretName: scm-auth-secret
+        # The chart also ships a buildah-rhtap Task; this repo installs its
+        # own (a different spec) from pipelines/tasks/ via the tekton-tasks
+        # Application. Both Applications self-heal into this namespace, so
+        # the chart's copy MUST stay off or they would fight over the
+        # resource on every sync.
+        buildahRhtap:
+          enabled: false
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: {{ $ns }}
+  {{- include "bootstrap.syncPolicy" . | nindent 2 }}
+{{- if ne $ns "tssc-app-ci" }}
+{{- fail (printf "pipelineNamespace is %q, but the Task RBAC manifests under pipelines/tasks/ hardcode tssc-app-ci. Edit those files to match before changing pipelineNamespace." $ns) }}
+{{- end }}
+{{- end }}

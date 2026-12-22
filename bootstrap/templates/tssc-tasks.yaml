@@ -33,6 +33,13 @@ spec:
     helm:
       valuesObject:
         tokenSecretName: scm-auth-secret
+        # The chart also ships a buildah-rhtap Task; this repo installs its
+        # own (a different spec) from pipelines/tasks/ via the tekton-tasks
+        # Application. Both Applications self-heal into this namespace, so
+        # the chart's copy MUST stay off or they would fight over the
+        # resource on every sync.
+        buildahRhtap:
+          enabled: false
   destination:
     server: https://kubernetes.default.svc
     namespace: {{ $ns }}
